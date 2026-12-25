@@ -45,7 +45,7 @@ export interface GradientSettings {
   showOnBrowsePages: boolean;
   // Animated album art
   enableAnimatedArt: boolean;
-  // Performance optimizations (opt-in)
+  // Performance optimizations
   perfFastDomLookup: boolean;
   perfSkipRedundantFilter: boolean;
   perfThrottleVideoBrightness: boolean;
@@ -105,11 +105,11 @@ export const DEFAULT_GRADIENT_SETTINGS: GradientSettings = {
   showOnBrowsePages: false,
   // Animated album art
   enableAnimatedArt: true,
-  // Performance optimizations (opt-in)
-  perfFastDomLookup: false,
-  perfSkipRedundantFilter: false,
-  perfThrottleVideoBrightness: false,
-  perfCapVideoFrameRate: false,
+  // Performance optimizations
+  perfFastDomLookup: true,
+  perfSkipRedundantFilter: true,
+  perfThrottleVideoBrightness: true,
+  perfCapVideoFrameRate: true,
 };
 
 export const DEFAULT_DYNAMIC_MULTIPLIERS: DynamicMultipliers = {

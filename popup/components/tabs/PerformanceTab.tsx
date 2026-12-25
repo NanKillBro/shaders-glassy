@@ -9,7 +9,7 @@ interface PerformanceTabProps {
 
 export const PerformanceTab: React.FC<PerformanceTabProps> = ({ settings, onToggleChange }) => (
   <div className="panel">
-    <div className="group-label">Experimental optimizations (off by default)</div>
+    <div className="group-label">Experimental optimizations</div>
     <ControlToggle
       label="Fast DOM lookup"
       hint="Cache player bar, ad, and video element references across 10 Hz polls."

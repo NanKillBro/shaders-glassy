@@ -257,26 +257,26 @@ function createMockDocument() {
   return doc;
 }
 
-test("performance toggles default off and remain editable under theme lock", () => {
-  assert.equal(DEFAULT_GRADIENT_SETTINGS.perfFastDomLookup, false);
-  assert.equal(DEFAULT_GRADIENT_SETTINGS.perfSkipRedundantFilter, false);
-  assert.equal(DEFAULT_GRADIENT_SETTINGS.perfThrottleVideoBrightness, false);
-  assert.equal(DEFAULT_GRADIENT_SETTINGS.perfCapVideoFrameRate, false);
+test("performance toggles default on and remain editable under theme lock", () => {
+  assert.equal(DEFAULT_GRADIENT_SETTINGS.perfFastDomLookup, true);
+  assert.equal(DEFAULT_GRADIENT_SETTINGS.perfSkipRedundantFilter, true);
+  assert.equal(DEFAULT_GRADIENT_SETTINGS.perfThrottleVideoBrightness, true);
+  assert.equal(DEFAULT_GRADIENT_SETTINGS.perfCapVideoFrameRate, true);
 
   const customPerf = {
     ...DEFAULT_GRADIENT_SETTINGS,
-    perfFastDomLookup: true,
-    perfSkipRedundantFilter: true,
-    perfThrottleVideoBrightness: true,
-    perfCapVideoFrameRate: true,
+    perfFastDomLookup: false,
+    perfSkipRedundantFilter: false,
+    perfThrottleVideoBrightness: false,
+    perfCapVideoFrameRate: false,
   };
   assert.equal(isThemeLockSatisfied(customPerf), true);
 
   const locked = applyThemeLock({ ...customPerf, kawarpOpacity: 0.1 });
-  assert.equal(locked.perfFastDomLookup, true);
-  assert.equal(locked.perfSkipRedundantFilter, true);
-  assert.equal(locked.perfThrottleVideoBrightness, true);
-  assert.equal(locked.perfCapVideoFrameRate, true);
+  assert.equal(locked.perfFastDomLookup, false);
+  assert.equal(locked.perfSkipRedundantFilter, false);
+  assert.equal(locked.perfThrottleVideoBrightness, false);
+  assert.equal(locked.perfCapVideoFrameRate, false);
   assert.equal(locked.kawarpOpacity, DEFAULT_GRADIENT_SETTINGS.kawarpOpacity);
 });
 
