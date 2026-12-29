@@ -8,6 +8,7 @@ import { getToken } from "./artworkToken";
 
 const NOT_FOUND_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 const ALLOWED_VIDEO_HOSTS = new Set(["mvod.itunes.apple.com"]);
+export const FULLSCREEN_WINDOW_VISIBLE_ATTR = "data-blfw-visible";
 
 const storage = new Storage({ area: "local" });
 
@@ -82,6 +83,10 @@ interface PlaylistContent {
 }
 
 let isEnabled = false;
+let pauseInFullscreenEnabled = false;
+let pausedByPlayback = false;
+let pausedByFullscreen = false;
+let fullscreenVisibilityObserver: MutationObserver | null = null;
 let currentPlayerData: PlayerData | null = null;
 let lastProcessedVideoId: string | null = null;
 let pendingFetch: AbortController | null = null;
@@ -336,11 +341,85 @@ async function fetchArtworkUrl(
   }
 }
 
+const isFullscreenWindowVisible = (doc: Document = document): boolean =>
+  doc.documentElement?.getAttribute(FULLSCREEN_WINDOW_VISIBLE_ATTR) === "true";
+
+const isAnimatedArtPaused = (): boolean => pausedByPlayback || pausedByFullscreen;
+
+function applyPauseStateToVideo(video: HTMLVideoElement): void {
+  if (isAnimatedArtPaused()) {
+    video.pause();
+    return;
+  }
+  video.autoplay = true;
+  if (video.preload === "none") {
+    video.preload = "auto";
+  }
+  if (video.readyState >= (globalThis.HTMLMediaElement?.HAVE_CURRENT_DATA ?? 2)) {
+    video.style.opacity = "1";
+  }
+  const result = video.play?.();
+  if (result && typeof result.catch === "function") {
+    result.catch(error => logger.log("Animated art: could not resume", error));
+  }
+}
+
+function syncAnimatedArtPauseState(): void {
+  const paused = isAnimatedArtPaused();
+  const activeVideo = getVideoElement();
+  if (activeVideo) {
+    applyPauseStateToVideo(activeVideo);
+  } else if (currentArtVideo && paused) {
+    currentArtVideo.pause();
+  }
+  if (crossfadeDummy && paused) {
+    crossfadeDummy.pause();
+  }
+}
+
+function syncFullscreenPauseState(): void {
+  const nextPaused = pauseInFullscreenEnabled && isFullscreenWindowVisible();
+  if (pausedByFullscreen === nextPaused) return;
+  pausedByFullscreen = nextPaused;
+  logger.log(
+    pausedByFullscreen
+      ? "Animated art: paused while Separate Lyrics Window is visible"
+      : "Animated art: Separate Lyrics Window hidden/closed, syncing resume"
+  );
+  syncAnimatedArtPauseState();
+}
+
+function stopFullscreenVisibilityObserver(): void {
+  fullscreenVisibilityObserver?.disconnect();
+  fullscreenVisibilityObserver = null;
+}
+
+function syncFullscreenVisibilityObserver(): void {
+  if (!isEnabled || !pauseInFullscreenEnabled) {
+    stopFullscreenVisibilityObserver();
+    syncFullscreenPauseState();
+    return;
+  }
+  if (!fullscreenVisibilityObserver && document.documentElement) {
+    const ObserverCtor = document.defaultView?.MutationObserver ?? globalThis.MutationObserver;
+    if (ObserverCtor) {
+      fullscreenVisibilityObserver = new ObserverCtor(syncFullscreenPauseState);
+      fullscreenVisibilityObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: [FULLSCREEN_WINDOW_VISIBLE_ATTR],
+      });
+    }
+  }
+  syncFullscreenPauseState();
+}
+
 function createVideoElement(videoUrl: string): HTMLVideoElement {
+  const paused = isAnimatedArtPaused();
   const video = document.createElement("video");
   video.id = ANIMATED_ART_VIDEO_ID;
   video.muted = true;
-  video.autoplay = true;
+  video.autoplay = !paused;
+  video.preload = pausedByFullscreen ? "none" : "auto";
   video.loop = true;
   video.playsInline = true;
   video.style.cssText =
@@ -368,7 +447,7 @@ function restoreAnimatedArt(): void {
   if (!thumbnail || !currentArtVideo) return;
   thumbnail.style.isolation = "isolate";
   thumbnail.appendChild(currentArtVideo);
-  currentArtVideo.play().catch(error => logger.log("Animated art: could not resume", error));
+  applyPauseStateToVideo(currentArtVideo);
 }
 
 function injectAnimatedArt(videoUrl: string): void {
@@ -391,13 +470,19 @@ function injectAnimatedArt(videoUrl: string): void {
   // chờ video mới canplay rồi fade-out dummy.
   // Kết quả: video cũ fade-out mượt mà, video mới hiện ra bên dưới.
   if (crossfadeDummy) {
-    video.addEventListener("canplay", () => {
+    if (pausedByFullscreen) {
+      // Deferred preload won't fire canplay while Separate Lyrics Window is visible; clear old dummy.
+      crossfadeDummy.pause();
       startCrossfadeFadeOut();
-    }, { once: true });
-    // Backup: Nếu video mới load lỗi → vẫn fade dummy đi để không kẹt
-    video.addEventListener("error", () => {
-      startCrossfadeFadeOut();
-    }, { once: true });
+    } else {
+      video.addEventListener("canplay", () => {
+        startCrossfadeFadeOut();
+      }, { once: true });
+      // Backup: Nếu video mới load lỗi → vẫn fade dummy đi để không kẹt
+      video.addEventListener("error", () => {
+        startCrossfadeFadeOut();
+      }, { once: true });
+    }
   }
 
   thumbnail.appendChild(video);
@@ -574,14 +659,16 @@ function handleApiResponse(event: Event): void {
   tryFetchArtwork();
 }
 
-export async function initialize(enabled: boolean): Promise<void> {
+export async function initialize(enabled: boolean, pauseInFullscreen = false): Promise<void> {
   isEnabled = enabled;
+  pauseInFullscreenEnabled = pauseInFullscreen;
   await migrateStaleSyncCache();
 
   if (enabled) {
     document.addEventListener("bls-send-player-time", handlePlayerTime);
     document.addEventListener("bls-send-response", handleApiResponse);
   }
+  syncFullscreenVisibilityObserver();
 }
 
 export function setEnabled(enabled: boolean): void {
@@ -591,14 +678,22 @@ export function setEnabled(enabled: boolean): void {
   if (enabled && !wasEnabled) {
     document.addEventListener("bls-send-player-time", handlePlayerTime);
     document.addEventListener("bls-send-response", handleApiResponse);
+    syncFullscreenVisibilityObserver();
   } else if (!enabled && wasEnabled) {
     cleanup();
   }
 }
 
+export function setPauseInFullscreenEnabled(enabled: boolean): void {
+  if (pauseInFullscreenEnabled === enabled) return;
+  pauseInFullscreenEnabled = enabled;
+  syncFullscreenVisibilityObserver();
+}
+
 export function cleanup(): void {
   abortPendingFetch();
   killCrossfadeDummy(); // Dọn crossfade state trước khi cleanup
+  stopFullscreenVisibilityObserver();
 
   document.removeEventListener("bls-send-player-time", handlePlayerTime);
   document.removeEventListener("bls-send-response", handleApiResponse);
@@ -607,6 +702,8 @@ export function cleanup(): void {
 
   currentPlayerData = null;
   lastProcessedVideoId = null;
+  pausedByPlayback = false;
+  pausedByFullscreen = false;
   videoIdToAlbumMap.clear();
   isEnabled = false;
 }
@@ -728,17 +825,22 @@ export function getAnimatedArtState(): AnimatedArtState {
 }
 
 export function pauseAnimatedArt(): void {
-  const video = getVideoElement();
-  if (video) {
-    video.pause();
-    logger.log("Animated art: paused");
-  }
+  pausedByPlayback = true;
+  syncAnimatedArtPauseState();
+  logger.log("Animated art: paused");
 }
 
 export function resumeAnimatedArt(): void {
-  const video = getVideoElement();
-  if (video) {
-    video.play();
-    logger.log("Animated art: resumed");
-  }
+  pausedByPlayback = false;
+  syncAnimatedArtPauseState();
+  logger.log("Animated art: resumed");
 }
+
+// Exposed for unit testing of fullscreen pause + 616px rebuild restoration.
+export const __testHooks = {
+  injectAnimatedArt,
+  restoreAnimatedArt,
+  syncFullscreenPauseState,
+  isPaused: isAnimatedArtPaused,
+  getPauseFlags: () => ({ pausedByPlayback, pausedByFullscreen }),
+};

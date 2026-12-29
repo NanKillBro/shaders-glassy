@@ -9,6 +9,10 @@ import {
   type DynamicMultipliers,
   type GradientSettings,
 } from "../shared/constants/gradientSettings";
+import {
+  createKawarpLoopDriver,
+  OPTIMIZED_SHADER_RENDER_FPS,
+} from "../shared/utils/kawarpLoop";
 import { videoMotion } from "../shared/utils/videoSettings";
 
 interface FullscreenShaderMessageDetail {
@@ -158,7 +162,7 @@ function installFullscreenShaders(): void {
   let lastAppliedTransition: string | null = null;
   let lastAppliedFilter: string | null = null;
   let lastAppliedBrightness: number | null = null;
-  let isLoopRunning = false;
+  const loopDriver = createKawarpLoopDriver();
   let disposed = false;
 
   const isVideoMode = (): boolean => isVideoActive && settings.videoEnabled;
@@ -166,16 +170,16 @@ function installFullscreenShaders(): void {
 
   const syncLoopRunning = (): void => {
     if (!instance || disposed) {
-      isLoopRunning = false;
+      loopDriver.stop(instance);
       return;
     }
     const shouldRun = !isEffectivelyPaused();
-    if (shouldRun && !isLoopRunning) {
-      instance.start();
-      isLoopRunning = true;
-    } else if (!shouldRun && isLoopRunning) {
-      instance.stop();
-      isLoopRunning = false;
+    if (shouldRun) {
+      loopDriver.start(instance, {
+        targetFps: settings.perfCapShaderFps ? OPTIMIZED_SHADER_RENDER_FPS : null,
+      });
+    } else {
+      loopDriver.stop(instance);
       if (scaleAnimationId !== null) {
         cancelAnimationFrame(scaleAnimationId);
         scaleAnimationId = null;
@@ -319,7 +323,7 @@ function installFullscreenShaders(): void {
     if (instance !== target || isVideoActive || disposed) return;
     highlightLuminance = nextLuminance;
     applyBrightness();
-    if (!isLoopRunning) {
+    if (!loopDriver.isRunning()) {
       target.renderFrame();
     }
   };
@@ -528,7 +532,7 @@ function installFullscreenShaders(): void {
     lastAppliedTransition = null;
     lastAppliedFilter = null;
     lastAppliedBrightness = null;
-    isLoopRunning = false;
+    loopDriver.stop(instance);
     try {
       instance?.unloadVideo();
       instance?.dispose();
@@ -580,7 +584,6 @@ function installFullscreenShaders(): void {
       dithering: outputDithering(settings.kawarpDithering),
       scale: 1,
     });
-    isLoopRunning = false;
     syncLoopRunning();
 
     const initialArtwork = readArtworkUrl() ?? currentImageUrl;
@@ -669,8 +672,9 @@ function installFullscreenShaders(): void {
       prevMultipliers.speedMultiplier !== multipliers.speedMultiplier ||
       prevMultipliers.scaleMultiplier !== multipliers.scaleMultiplier;
     const didPauseChange = prevPaused !== playbackPaused || prevSettings.pauseOnInactive !== settings.pauseOnInactive;
+    const didShaderFpsChange = prevSettings.perfCapShaderFps !== settings.perfCapShaderFps;
 
-    if (didPauseChange) {
+    if (didPauseChange || didShaderFpsChange) {
       syncLoopRunning();
     }
 

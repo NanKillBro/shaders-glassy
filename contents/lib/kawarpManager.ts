@@ -11,6 +11,11 @@ import {
   PLAYER_VIDEO_SELECTOR,
   SONG_IMAGE_CONTAINER_SELECTOR,
 } from "@/shared/constants/mediaElements";
+import {
+  createKawarpLoopDriver,
+  type KawarpLoopDriver,
+  OPTIMIZED_SHADER_RENDER_FPS,
+} from "@/shared/utils/kawarpLoop";
 import { logger } from "@/shared/utils/logger";
 import { pageFetch } from "@/shared/utils/pageFetch";
 import { videoMotion } from "@/shared/utils/videoSettings";
@@ -50,7 +55,7 @@ interface KawarpState {
   // Set only for the floating-window instance: Kawarp schedules its loop on the realm that
   // constructed it (this content script's window), which stops when the main window is minimized.
   pipWindow: Window | null;
-  pipAnimationId: number | null;
+  loopDriver: KawarpLoopDriver;
   lastAppliedTransition: string | null;
   lastAppliedFilter: string | null;
   lastAppliedBrightness: number | null;
@@ -88,7 +93,7 @@ const createEmptyState = (): KawarpState => ({
   brightnessSampledSrc: null,
   stopWatchingOutput: null,
   pipWindow: null,
-  pipAnimationId: null,
+  loopDriver: createKawarpLoopDriver(),
   lastAppliedTransition: null,
   lastAppliedFilter: null,
   lastAppliedBrightness: null,
@@ -307,43 +312,20 @@ const animateSpeed = (state: KawarpState): void => {
   state.speedAnimationId = requestAnimationFrame(() => animateSpeed(state));
 };
 
-interface KawarpLoopInternals {
-  animationId: number | null;
-}
+const targetShaderFps = (state: KawarpState): number | null =>
+  state.lastSettings?.perfCapShaderFps ? OPTIMIZED_SHADER_RENDER_FPS : null;
 
 const startPipLoop = (state: KawarpState, pipWindow: Window): void => {
   if (!state.instance) return;
-
   state.pipWindow = pipWindow;
-  // start() primes lastFrameTime and wakes video-frame callbacks. Cancel only the loop it
-  // scheduled on this (opener) window; isPlaying must stay true for video sampling.
-  state.instance.start();
-  const internals = state.instance as unknown as KawarpLoopInternals;
-  if (internals.animationId !== null) {
-    cancelAnimationFrame(internals.animationId);
-    internals.animationId = null;
-  }
-
-  if (state.pipAnimationId !== null) pipWindow.cancelAnimationFrame(state.pipAnimationId);
-
-  const tick = (): void => {
-    if (!state.instance || state.pipWindow !== pipWindow || state.isPaused) {
-      state.pipAnimationId = null;
-      return;
-    }
-    state.instance.renderFrame();
-    state.pipAnimationId = pipWindow.requestAnimationFrame(tick);
-  };
-
-  state.pipAnimationId = pipWindow.requestAnimationFrame(tick);
+  state.loopDriver.start(state.instance, {
+    targetFps: targetShaderFps(state),
+    hostWindow: pipWindow,
+  });
 };
 
 const stopKawarpLoop = (state: KawarpState): void => {
-  if (state.pipAnimationId !== null && state.pipWindow) {
-    state.pipWindow.cancelAnimationFrame(state.pipAnimationId);
-  }
-  state.pipAnimationId = null;
-  state.instance?.stop();
+  state.loopDriver.stop(state.instance);
 };
 
 const HOST_SURFACE_DETACHED_ATTR = "data-video-surface-detached";
@@ -361,7 +343,7 @@ const startKawarpLoop = (state: KawarpState, location: string): void => {
   if (isHostSurfaceDetached(state.container?.ownerDocument ?? document)) {
     return;
   }
-  state.instance.start();
+  state.loopDriver.start(state.instance, { targetFps: targetShaderFps(state) });
 };
 
 const kawarps = new Map<string, KawarpState>();
@@ -1022,7 +1004,6 @@ export const destroyKawarp = (location?: string): void => {
       state.instance = null;
     }
     state.pipWindow = null;
-    state.pipAnimationId = null;
     if (state.container) {
       state.container.remove();
       state.container = null;
@@ -1195,8 +1176,12 @@ export const updateKawarpSettings = (
       return;
     }
 
+    const prevCapShaderFps = state.lastSettings?.perfCapShaderFps;
     state.lastSettings = { ...settings };
     state.lastMultipliers = { ...multipliers };
+    if (prevCapShaderFps !== settings.perfCapShaderFps && state.loopDriver.isRunning()) {
+      startKawarpLoop(state, loc);
+    }
     applyModeSettings(state);
     if (state.videoSource)
       state.instance.loadVideo(state.videoSource, videoSourceOptions(state, state.videoSource, settings));

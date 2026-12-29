@@ -20,6 +20,7 @@ const mediaElementsUrl = moduleUrl(readTs("../shared/constants/mediaElements.ts"
 const loggerUrl = moduleUrl(readTs("../shared/utils/logger.ts"));
 const pageFetchUrl = moduleUrl(readTs("../shared/utils/pageFetch.ts"));
 const videoSettingsUrl = moduleUrl(readTs("../shared/utils/videoSettings.ts"));
+const kawarpLoopUrl = moduleUrl(readTs("../shared/utils/kawarpLoop.ts"));
 const adStateUrl = moduleUrl(readTs("../contents/lib/adState.ts"));
 const artworkBrightnessUrl = moduleUrl(
   readTs("../contents/lib/artworkBrightness.ts")
@@ -31,6 +32,7 @@ const kawarpManagerUrl = moduleUrl(
   readTs("../contents/lib/kawarpManager.ts")
     .replace("@/shared/constants/gradientSettings", gradientSettingsUrl)
     .replace("@/shared/constants/mediaElements", mediaElementsUrl)
+    .replace("@/shared/utils/kawarpLoop", kawarpLoopUrl)
     .replace("@/shared/utils/logger", loggerUrl)
     .replace("@/shared/utils/pageFetch", pageFetchUrl)
     .replace("@/shared/utils/videoSettings", videoSettingsUrl)
@@ -38,11 +40,32 @@ const kawarpManagerUrl = moduleUrl(
     .replace("./adState", adStateUrl)
     .replace("./artworkBrightness", artworkBrightnessUrl)
 );
+const corsMediaSourceUrl = moduleUrl(readTs("../shared/utils/corsMediaSource.ts"));
+const artworkApiUrl = moduleUrl(readTs("../shared/constants/artworkApi.ts"));
+const plasmoStorageStubUrl = moduleUrl(
+  `export class Storage { async get() { return true; } async set() {} }`
+);
+const browserStubUrl = moduleUrl(
+  `export default { storage: { local: { async get() { return {}; }, async set() {}, async remove() {} } } };`
+);
+const artworkTokenStubUrl = moduleUrl(`export async function getToken() { return null; }`);
+const animatedArtManagerUrl = moduleUrl(
+  readTs("../contents/lib/animatedArtManager.ts")
+    .replace("@/shared/constants/artworkApi", artworkApiUrl)
+    .replace("@/shared/constants/mediaElements", mediaElementsUrl)
+    .replace("@/shared/utils/corsMediaSource", corsMediaSourceUrl)
+    .replace("@/shared/utils/logger", loggerUrl)
+    .replace("@plasmohq/storage", plasmoStorageStubUrl)
+    .replace("webextension-polyfill", browserStubUrl)
+    .replace("./artworkToken", artworkTokenStubUrl)
+);
 
 const { DEFAULT_GRADIENT_SETTINGS } = await import(gradientSettingsUrl);
 const { applyThemeLock, isThemeLockSatisfied } = await import(themeLockUrl);
 const adState = await import(adStateUrl);
+const kawarpLoop = await import(kawarpLoopUrl);
 const kawarpManager = await import(kawarpManagerUrl);
+const animatedArtManager = await import(animatedArtManagerUrl);
 
 class MockClassList {
   #set = new Set();
@@ -257,11 +280,13 @@ function createMockDocument() {
   return doc;
 }
 
-test("performance toggles default on and remain editable under theme lock", () => {
+test("performance toggles default on (opt-in heavy switches default off) and remain editable under theme lock", () => {
   assert.equal(DEFAULT_GRADIENT_SETTINGS.perfFastDomLookup, true);
   assert.equal(DEFAULT_GRADIENT_SETTINGS.perfSkipRedundantFilter, true);
   assert.equal(DEFAULT_GRADIENT_SETTINGS.perfThrottleVideoBrightness, true);
   assert.equal(DEFAULT_GRADIENT_SETTINGS.perfCapVideoFrameRate, true);
+  assert.equal(DEFAULT_GRADIENT_SETTINGS.perfCapShaderFps, false);
+  assert.equal(DEFAULT_GRADIENT_SETTINGS.perfPauseMainAnimatedArtInFullscreen, false);
 
   const customPerf = {
     ...DEFAULT_GRADIENT_SETTINGS,
@@ -269,6 +294,8 @@ test("performance toggles default on and remain editable under theme lock", () =
     perfSkipRedundantFilter: false,
     perfThrottleVideoBrightness: false,
     perfCapVideoFrameRate: false,
+    perfCapShaderFps: true,
+    perfPauseMainAnimatedArtInFullscreen: true,
   };
   assert.equal(isThemeLockSatisfied(customPerf), true);
 
@@ -277,6 +304,8 @@ test("performance toggles default on and remain editable under theme lock", () =
   assert.equal(locked.perfSkipRedundantFilter, false);
   assert.equal(locked.perfThrottleVideoBrightness, false);
   assert.equal(locked.perfCapVideoFrameRate, false);
+  assert.equal(locked.perfCapShaderFps, true);
+  assert.equal(locked.perfPauseMainAnimatedArtInFullscreen, true);
   assert.equal(locked.kawarpOpacity, DEFAULT_GRADIENT_SETTINGS.kawarpOpacity);
 });
 
@@ -581,4 +610,310 @@ test("sampleVideoBrightness throttles PBO polling and skips duplicate video time
   assert.equal(sampleCalls, 1);
   kawarpManager.sampleVideoBrightness(slowState, 2800);
   assert.equal(sampleCalls, 2);
+});
+
+test("createKawarpLoopDriver delegates uncapped loops and caps 120Hz rAF ticks to 30 fps", () => {
+  const createMockHost = () => {
+    let nextId = 1;
+    const callbacks = new Map();
+    return {
+      callbacks,
+      cancelled: [],
+      requestAnimationFrame(cb) {
+        const id = nextId++;
+        callbacks.set(id, cb);
+        return id;
+      },
+      cancelAnimationFrame(id) {
+        this.cancelled.push(id);
+        callbacks.delete(id);
+      },
+      step(timestamp) {
+        const entries = Array.from(callbacks.entries());
+        callbacks.clear();
+        for (const [, cb] of entries) cb(timestamp);
+      },
+    };
+  };
+
+  const mainHost = createMockHost();
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancel = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = mainHost.requestAnimationFrame.bind(mainHost);
+  globalThis.cancelAnimationFrame = mainHost.cancelAnimationFrame.bind(mainHost);
+
+  try {
+    let starts = 0;
+    let stops = 0;
+    let renders = 0;
+    const instance = {
+      animationId: null,
+      start() {
+        starts++;
+        this.animationId = mainHost.requestAnimationFrame(() => {});
+      },
+      stop() {
+        stops++;
+        if (this.animationId !== null) {
+          mainHost.cancelAnimationFrame(this.animationId);
+          this.animationId = null;
+        }
+      },
+      renderFrame() {
+        renders++;
+      },
+    };
+
+    const driver = kawarpLoop.createKawarpLoopDriver();
+
+    // Uncapped on current window delegates directly to native instance.start().
+    driver.start(instance, { targetFps: null });
+    assert.equal(driver.isRunning(), true);
+    assert.equal(starts, 1);
+    assert.notEqual(instance.animationId, null);
+    assert.equal(renders, 0);
+
+    // Switching live to 30 fps restarts cleanly, cancels internal animationId, and paces frames.
+    driver.start(instance, { targetFps: kawarpLoop.OPTIMIZED_SHADER_RENDER_FPS });
+    assert.equal(stops, 1);
+    assert.equal(starts, 2);
+    assert.equal(instance.animationId, null);
+
+    // Simulate 1 second of 120 Hz vblanks (120 ticks, 8.333ms apart).
+    for (let i = 0; i < 120; i++) {
+      mainHost.step(i * (1000 / 120));
+    }
+    assert.equal(renders, 30);
+
+    // Foreign hostWindow (PiP) schedules on pipHost rather than mainHost.
+    const pipHost = createMockHost();
+    renders = 0;
+    driver.start(instance, { targetFps: kawarpLoop.OPTIMIZED_SHADER_RENDER_FPS, hostWindow: pipHost });
+    assert.equal(mainHost.callbacks.size, 0);
+    assert.equal(pipHost.callbacks.size, 1);
+
+    for (let i = 0; i < 60; i++) {
+      pipHost.step(i * (1000 / 60));
+    }
+    assert.equal(renders, 30);
+
+    driver.stop(instance);
+    assert.equal(driver.isRunning(), false);
+    assert.equal(pipHost.callbacks.size, 0);
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancel;
+  }
+});
+
+test("animatedArtManager pauses on data-blfw-visible, defers new loads, and preserves pause across 616px restore", async () => {
+  const createArtMockDocument = () => {
+    const listeners = new Map();
+    const attrs = new Map();
+    const rootObservers = new Set();
+    const documentElement = {
+      _observers: rootObservers,
+      getAttribute(name) {
+        return attrs.has(name) ? attrs.get(name) : null;
+      },
+      setAttribute(name, val) {
+        attrs.set(name, String(val));
+        for (const { observer, options } of rootObservers) {
+          if (options.attributes && (!options.attributeFilter || options.attributeFilter.includes(name))) {
+            observer._enqueue({ type: "attributes", target: documentElement, attributeName: name });
+          }
+        }
+      },
+      removeAttribute(name) {
+        attrs.delete(name);
+        for (const { observer, options } of rootObservers) {
+          if (options.attributes && (!options.attributeFilter || options.attributeFilter.includes(name))) {
+            observer._enqueue({ type: "attributes", target: documentElement, attributeName: name });
+          }
+        }
+      },
+    };
+
+    const makeNode = (tag, id = "") => {
+      const nodeAttrs = new Map();
+      const eventHandlers = new Map();
+      const node = {
+        tagName: tag.toUpperCase(),
+        id,
+        children: [],
+        parentElement: null,
+        style: { cssText: "", opacity: "0", isolation: "", transition: "", zIndex: "", pointerEvents: "" },
+        autoplay: false,
+        preload: "auto",
+        muted: false,
+        loop: false,
+        playsInline: false,
+        crossOrigin: "",
+        readyState: 0,
+        playCalls: 0,
+        pauseCalls: 0,
+        _src: "",
+        get src() {
+          return this._src;
+        },
+        set src(v) {
+          this._src = v;
+          nodeAttrs.set("src", v);
+        },
+        get currentSrc() {
+          return this._src;
+        },
+        getAttribute(name) {
+          return nodeAttrs.has(name) ? nodeAttrs.get(name) : null;
+        },
+        setAttribute(name, val) {
+          nodeAttrs.set(name, String(val));
+        },
+        addEventListener(type, fn) {
+          eventHandlers.set(type, fn);
+        },
+        appendChild(child) {
+          child.parentElement = this;
+          this.children.push(child);
+          return child;
+        },
+        remove() {
+          if (this.parentElement) {
+            const idx = this.parentElement.children.indexOf(this);
+            if (idx !== -1) this.parentElement.children.splice(idx, 1);
+            this.parentElement = null;
+          }
+        },
+        querySelector(sel) {
+          if (sel === "#bls-video") {
+            return this.children.find(c => c.id === "bls-video") ?? null;
+          }
+          return null;
+        },
+        play() {
+          this.playCalls++;
+          return Promise.resolve();
+        },
+        pause() {
+          this.pauseCalls++;
+        },
+      };
+      return node;
+    };
+
+    let thumbnail = makeNode("div", "thumbnail");
+    const doc = {
+      documentElement,
+      defaultView: { MutationObserver: MockMutationObserver },
+      get thumbnail() {
+        return thumbnail;
+      },
+      rebuildThumbnail() {
+        thumbnail = makeNode("div", "thumbnail");
+        return thumbnail;
+      },
+      addEventListener(type, fn) {
+        listeners.set(type, fn);
+      },
+      removeEventListener(type) {
+        listeners.delete(type);
+      },
+      createElement(tag) {
+        return makeNode(tag);
+      },
+      getElementById(id) {
+        return id === "thumbnail" ? thumbnail : null;
+      },
+      querySelector(sel) {
+        if (sel === "#thumbnail") return thumbnail;
+        if (sel === "#bls-video") return thumbnail.querySelector("#bls-video");
+        return null;
+      },
+    };
+    return doc;
+  };
+
+  const prevDocument = globalThis.document;
+  const doc = createArtMockDocument();
+  globalThis.document = doc;
+
+  try {
+    await animatedArtManager.initialize(true, true);
+
+    // 1. Inject initial animated art while Separate Lyrics Window is hidden -> autoplays normally.
+    animatedArtManager.__testHooks.injectAnimatedArt("https://mvod.itunes.apple.com/track1.mp4");
+    const video1 = doc.querySelector("#bls-video");
+    assert.ok(video1);
+    assert.equal(video1.autoplay, true);
+    assert.equal(video1.preload, "auto");
+    video1.readyState = 4;
+    video1.style.opacity = "1";
+
+    // 2. Separate Lyrics Window becomes visible -> pauses active #bls-video.
+    doc.documentElement.setAttribute("data-blfw-visible", "true");
+    await Promise.resolve();
+    assert.equal(animatedArtManager.__testHooks.getPauseFlags().pausedByFullscreen, true);
+    assert.equal(video1.pauseCalls, 1);
+
+    // 3. 616px mobile breakpoint rebuilds #thumbnail while paused by fullscreen ->
+    //    restoreAnimatedArt re-attaches video1 WITHOUT calling play().
+    doc.rebuildThumbnail();
+    assert.equal(doc.querySelector("#bls-video"), null);
+    animatedArtManager.__testHooks.restoreAnimatedArt();
+    assert.equal(doc.querySelector("#bls-video"), video1);
+    assert.equal(video1.playCalls, 0);
+    assert.equal(video1.pauseCalls, 2);
+
+    // 4. New track arrives while Separate Lyrics Window is visible -> injected with
+    //    autoplay=false, preload="none", and src attribute intact for contentBridge.ts.
+    animatedArtManager.__testHooks.injectAnimatedArt("https://mvod.itunes.apple.com/track2.mp4");
+    const video2 = doc.querySelector("#bls-video");
+    assert.ok(video2);
+    assert.equal(video2.autoplay, false);
+    assert.equal(video2.preload, "none");
+    assert.equal(video2.getAttribute("src"), "https://mvod.itunes.apple.com/track2.mp4");
+
+    // 5. Playback also pauses (pauseOnInactive), then Separate Lyrics Window closes ->
+    //    stays paused because pausedByPlayback is still true!
+    animatedArtManager.pauseAnimatedArt();
+    doc.documentElement.removeAttribute("data-blfw-visible");
+    await Promise.resolve();
+    assert.deepEqual(animatedArtManager.__testHooks.getPauseFlags(), {
+      pausedByPlayback: true,
+      pausedByFullscreen: false,
+    });
+    assert.equal(video2.playCalls, 0);
+
+    // 616px rebuild while pausedByPlayback is true also must not call play().
+    doc.rebuildThumbnail();
+    animatedArtManager.__testHooks.restoreAnimatedArt();
+    assert.equal(doc.querySelector("#bls-video"), video2);
+    assert.equal(video2.playCalls, 0);
+
+    // 6. Playback resumes -> restores autoplay/preload/opacity and calls play().
+    video2.readyState = 2;
+    animatedArtManager.resumeAnimatedArt();
+    assert.equal(video2.autoplay, true);
+    assert.equal(video2.preload, "auto");
+    assert.equal(video2.style.opacity, "1");
+    assert.equal(video2.playCalls, 1);
+
+    // 7. 616px rebuild while NOT paused -> re-attaches AND calls play().
+    doc.rebuildThumbnail();
+    animatedArtManager.__testHooks.restoreAnimatedArt();
+    assert.equal(doc.querySelector("#bls-video"), video2);
+    assert.equal(video2.playCalls, 2);
+
+    // 8. Turning off perfPauseMainAnimatedArtInFullscreen while Separate Lyrics Window is visible resumes immediately.
+    doc.documentElement.setAttribute("data-blfw-visible", "true");
+    await Promise.resolve();
+    assert.equal(animatedArtManager.__testHooks.getPauseFlags().pausedByFullscreen, true);
+    animatedArtManager.setPauseInFullscreenEnabled(false);
+    assert.equal(animatedArtManager.__testHooks.getPauseFlags().pausedByFullscreen, false);
+    assert.equal(video2.playCalls, 3);
+
+    animatedArtManager.cleanup();
+  } finally {
+    globalThis.document = prevDocument;
+  }
 });

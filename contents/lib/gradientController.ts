@@ -214,6 +214,7 @@ export const updateGradientSettings = async (incomingSettings: GradientSettings)
   const wasShowOnBrowsePages = gradientSettings.showOnBrowsePages;
   const wasPauseOnInactive = gradientSettings.pauseOnInactive;
   const wasAnimatedArtEnabled = gradientSettings.enableAnimatedArt;
+  const wasPauseMainAnimatedArtInFullscreen = gradientSettings.perfPauseMainAnimatedArtInFullscreen;
   const audioSettingsChanged =
     gradientSettings.audioSpeedMultiplier !== settings.audioSpeedMultiplier ||
     gradientSettings.kawarpAudioScaleBoost !== settings.kawarpAudioScaleBoost ||
@@ -224,6 +225,9 @@ export const updateGradientSettings = async (incomingSettings: GradientSettings)
   // Handle animated art toggle
   if (wasAnimatedArtEnabled !== settings.enableAnimatedArt) {
     animatedArtManager.setEnabled(settings.enableAnimatedArt);
+  }
+  if (wasPauseMainAnimatedArtInFullscreen !== settings.perfPauseMainAnimatedArtInFullscreen) {
+    animatedArtManager.setPauseInFullscreenEnabled(settings.perfPauseMainAnimatedArtInFullscreen);
   }
 
   logger.setEnabled(settings.showLogs);
@@ -265,8 +269,10 @@ export const updateGradientSettings = async (incomingSettings: GradientSettings)
   if (wasPauseOnInactive !== settings.pauseOnInactive) {
     if (settings.pauseOnInactive && audioAnalysis.isAudioInitialized() && !audioAnalysis.isPlaying()) {
       kawarpManager.pauseKawarp();
+      animatedArtManager.pauseAnimatedArt();
     } else if (!settings.pauseOnInactive) {
       kawarpManager.resumeKawarp();
+      animatedArtManager.resumeAnimatedArt();
     }
   }
 
@@ -291,7 +297,10 @@ export const initializeSettings = async (): Promise<GradientSettings> => {
   kawarpManager.setFastDomLookupEnabled(gradientSettings.perfFastDomLookup);
 
   audioAnalysis.setPlaybackStateCallback(handlePlaybackStateChange);
-  await animatedArtManager.initialize(gradientSettings.enableAnimatedArt);
+  await animatedArtManager.initialize(
+    gradientSettings.enableAnimatedArt,
+    gradientSettings.perfPauseMainAnimatedArtInFullscreen
+  );
   publishFullscreenState();
   return gradientSettings;
 };

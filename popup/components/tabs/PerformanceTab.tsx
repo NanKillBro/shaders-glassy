@@ -38,5 +38,19 @@ export const PerformanceTab: React.FC<PerformanceTabProps> = ({ settings, onTogg
       value={settings.perfCapVideoFrameRate}
       onChange={value => onToggleChange("perfCapVideoFrameRate", value)}
     />
+    <ControlToggle
+      label="Cap shader render loop at 30 fps"
+      hint="Limit Kawarp WebGL rendering to 30 fps across windows (lyrics/UI stay uncapped)."
+      tooltip="Caps Kawarp's WebGL render loop to 30 fps in the main window, PiP, and Separate Lyrics Window while preserving wall-clock animation speed and crossfade durations. Reduces integrated GPU pressure and helps prevent dual-window video stutter on Windows. Trade-off: background shader motion renders at 30 fps instead of full display refresh rate."
+      value={settings.perfCapShaderFps}
+      onChange={value => onToggleChange("perfCapShaderFps", value)}
+    />
+    <ControlToggle
+      label="Pause main animated art in Separate Lyrics Window"
+      hint="Pause main-window animated cover while the Separate Lyrics Window is visible."
+      tooltip="Pauses #bls-video and defers loading new main-window animated artwork while the Separate Lyrics Window is visible, avoiding duplicate hardware video decoding while still forwarding animated-art URLs to the Separate Lyrics Window. Resumes automatically when the Separate Lyrics Window hides or closes. Trade-off: main-window album art stays paused while the Separate Lyrics Window is open."
+      value={settings.perfPauseMainAnimatedArtInFullscreen}
+      onChange={value => onToggleChange("perfPauseMainAnimatedArtInFullscreen", value)}
+    />
   </div>
 );

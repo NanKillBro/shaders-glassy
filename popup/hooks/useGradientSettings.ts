@@ -177,6 +177,8 @@ export const useGradientSettings = (locked = false) => {
               "perfSkipRedundantFilter",
               "perfThrottleVideoBrightness",
               "perfCapVideoFrameRate",
+              "perfCapShaderFps",
+              "perfPauseMainAnimatedArtInFullscreen",
             ];
 
             const isValid = Object.entries(mergedImport).every(([key, value]) => {

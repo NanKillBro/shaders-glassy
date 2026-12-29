@@ -50,6 +50,8 @@ export interface GradientSettings {
   perfSkipRedundantFilter: boolean;
   perfThrottleVideoBrightness: boolean;
   perfCapVideoFrameRate: boolean;
+  perfCapShaderFps: boolean;
+  perfPauseMainAnimatedArtInFullscreen: boolean;
 }
 
 export interface DynamicMultipliers {
@@ -110,6 +112,8 @@ export const DEFAULT_GRADIENT_SETTINGS: GradientSettings = {
   perfSkipRedundantFilter: true,
   perfThrottleVideoBrightness: true,
   perfCapVideoFrameRate: true,
+  perfCapShaderFps: false,
+  perfPauseMainAnimatedArtInFullscreen: false,
 };
 
 export const DEFAULT_DYNAMIC_MULTIPLIERS: DynamicMultipliers = {

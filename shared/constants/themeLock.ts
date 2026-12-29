@@ -35,6 +35,8 @@ export const UNLOCKED_SETTING_KEYS = [
   "perfSkipRedundantFilter",
   "perfThrottleVideoBrightness",
   "perfCapVideoFrameRate",
+  "perfCapShaderFps",
+  "perfPauseMainAnimatedArtInFullscreen",
 ] as const satisfies readonly (keyof GradientSettings)[];
 
 /** Defaults for every locked key, with the unlocked ones left out. */
