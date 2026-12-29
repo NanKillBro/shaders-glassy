@@ -183,17 +183,125 @@ const applyModeSettings = (state: KawarpState, updateOpacity = true): void => {
     state.container.style.opacity = String(video ? settings.videoOpacity : settings.kawarpOpacity);
 };
 
-const loadImageSafely = async (instance: Kawarp, url: string): Promise<void> => {
+const getImageBasePrefix = (url: string): string => {
+  const eqIdx = url.indexOf("=w");
+  return eqIdx > 0 ? url.slice(0, eqIdx) : url;
+};
+
+const findOfflineLocalImgBlobUrl = async (url: string): Promise<string | null> => {
+  if (!("caches" in window)) return null;
+  try {
+    const cacheNames = await window.caches.keys();
+    const imgCaches = cacheNames.filter(name => name.startsWith("yt-player-local-img"));
+    if (imgCaches.length === 0) return null;
+
+    const candidateUrls = [
+      url,
+      ...Array.from(
+        document.querySelectorAll<HTMLImageElement>(
+          `${SONG_IMAGE_CONTAINER_SELECTOR} img, ${PLAYER_BAR_THUMBNAIL_CONTAINER_SELECTOR} img`
+        )
+      )
+        .map(el => el.src)
+        .filter(src => Boolean(src) && src.startsWith("https://")),
+    ];
+    const basePrefixes = new Set(candidateUrls.map(getImageBasePrefix));
+
+    for (const cacheName of imgCaches) {
+      const cache = await window.caches.open(cacheName);
+      for (const candidate of candidateUrls) {
+        const exact = await cache.match(candidate);
+        if (exact && exact.ok) {
+          return URL.createObjectURL(await exact.blob());
+        }
+      }
+
+      const keys = await cache.keys();
+      let bestRes: Response | null = null;
+      let bestSize = -1;
+      for (const req of keys) {
+        if (!basePrefixes.has(getImageBasePrefix(req.url))) continue;
+        const res = await cache.match(req);
+        if (!res || !res.ok) continue;
+        const sizeMatch = /=w(\d+)-h(\d+)/.exec(req.url);
+        const sizeScore = sizeMatch ? Number(sizeMatch[1]) : 0;
+        if (sizeScore >= bestSize) {
+          bestSize = sizeScore;
+          bestRes = res;
+        }
+      }
+      if (bestRes) {
+        return URL.createObjectURL(await bestRes.blob());
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
+const snapshotLoadedDomArtwork = (): Promise<string | null> => {
+  const candidates = [
+    ...document.querySelectorAll<HTMLImageElement>(`${SONG_IMAGE_CONTAINER_SELECTOR} img`),
+    ...document.querySelectorAll<HTMLImageElement>(`${PLAYER_BAR_THUMBNAIL_CONTAINER_SELECTOR} img`),
+  ];
+  // Only canvas-snapshot same-origin blob: <img> elements so cross-origin HTTP-cached <img>
+  // elements never trigger SecurityError ("Tainted canvases may not be exported").
+  const img = candidates.find(
+    el => el.complete && el.naturalWidth > 1 && el.naturalHeight > 1 && el.src.startsWith("blob:")
+  );
+  if (!img) return Promise.resolve(null);
+  return new Promise(resolve => {
+    try {
+      const width = Math.min(544, img.naturalWidth);
+      const height = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * width));
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(null);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        blob => {
+          resolve(blob ? URL.createObjectURL(blob) : null);
+        },
+        "image/jpeg",
+        0.9
+      );
+    } catch {
+      resolve(null);
+    }
+  });
+};
+
+const loadImageSafely = async (instance: Kawarp, url: string): Promise<string | null> => {
   try {
     await instance.loadImage(url);
+    return null;
   } catch {
-    const response = await pageFetch(url);
-    const blob = await response.blob();
-    const blobUrl = URL.createObjectURL(blob);
     try {
-      await instance.loadImage(blobUrl);
-    } finally {
-      URL.revokeObjectURL(blobUrl);
+      const response = await pageFetch(url);
+      const blob = await response.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      try {
+        await instance.loadImage(blobUrl);
+        return null;
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
+    } catch {
+      const localUrl = (await findOfflineLocalImgBlobUrl(url)) ?? (await snapshotLoadedDomArtwork());
+      if (!localUrl) throw new Error(`Failed to load artwork: ${url}`);
+      try {
+        await instance.loadImage(localUrl);
+        return localUrl;
+      } catch (err) {
+        URL.revokeObjectURL(localUrl);
+        throw err;
+      }
     }
   }
 };
@@ -250,7 +358,14 @@ export const applyArtworkBrightness = (state: KawarpState, transitionMs?: number
 
 const loadArtwork = async (state: KawarpState, instance: Kawarp, url: string): Promise<void> => {
   instance.transitionDuration = state.lastSettings?.kawarpTransitionDuration ?? 1000;
-  const [, highlightLuminance] = await Promise.all([loadImageSafely(instance, url), measureArtworkHighlight(url)]);
+  let snapshotUrl: string | null = null;
+  let highlightLuminance: number | null = null;
+  try {
+    snapshotUrl = await loadImageSafely(instance, url);
+    highlightLuminance = await measureArtworkHighlight(snapshotUrl ?? url);
+  } finally {
+    if (snapshotUrl) URL.revokeObjectURL(snapshotUrl);
+  }
   if (state.instance !== instance || state.videoMode) return;
   state.highlightLuminance = highlightLuminance;
   applyArtworkBrightness(state);
@@ -751,14 +866,11 @@ const resolveImageUrl = (url: string): Promise<string> => {
 };
 
 const getAlbumArtUrl = (): string | null => {
-  const songImage = document.querySelector(`${SONG_IMAGE_CONTAINER_SELECTOR} img`) as HTMLImageElement;
-  if (songImage?.src && !songImage.src.startsWith("data:") && songImage.naturalHeight > 0) {
-    return songImage.src;
-  }
-
-  const videoId = getVideoIdFromUrl();
-  if (videoId) {
-    return `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`;
+  const songImages = document.querySelectorAll<HTMLImageElement>(`${SONG_IMAGE_CONTAINER_SELECTOR} img`);
+  for (const songImage of songImages) {
+    if (songImage.src && !songImage.src.startsWith("data:") && songImage.naturalHeight > 0) {
+      return songImage.src;
+    }
   }
 
   const playerBarThumbnail = document.querySelector(
@@ -766,6 +878,11 @@ const getAlbumArtUrl = (): string | null => {
   ) as HTMLImageElement;
   if (playerBarThumbnail?.src && !playerBarThumbnail.src.startsWith("data:") && playerBarThumbnail.naturalHeight > 0) {
     return playerBarThumbnail.src;
+  }
+
+  const videoId = getVideoIdFromUrl();
+  if (videoId) {
+    return `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`;
   }
 
   return null;
