@@ -254,8 +254,8 @@ function extractFromNextResponse(requestJson: unknown, responseJson: unknown): v
   }
 }
 
-function getCacheKey(artist: string, album: string): string {
-  return `bls_${artist}|${album}`;
+function getCacheKey(artist: string, album: string, song: string): string {
+  return `bls_${artist}|${album || song}`;
 }
 
 function isNotFoundEntry(value: CachedArtwork): value is NotFoundEntry {
@@ -269,7 +269,7 @@ async function fetchArtworkUrl(
   album: string,
   signal: AbortSignal
 ): Promise<string | null> {
-  const cacheKey = getCacheKey(artist, album);
+  const cacheKey = getCacheKey(artist, album, song);
 
   try {
     const cached = await storage.get<CachedArtwork>(cacheKey);
