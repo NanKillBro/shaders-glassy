@@ -360,6 +360,17 @@ function createVideoElement(videoUrl: string): HTMLVideoElement {
   return video;
 }
 
+// Keep the current song's video so it can be re-attached if YTM rebuilds #thumbnail at 616px.
+let currentArtVideo: HTMLVideoElement | null = null;
+
+function restoreAnimatedArt(): void {
+  const thumbnail = document.getElementById("thumbnail");
+  if (!thumbnail || !currentArtVideo) return;
+  thumbnail.style.isolation = "isolate";
+  thumbnail.appendChild(currentArtVideo);
+  currentArtVideo.play().catch(error => logger.log("Animated art: could not resume", error));
+}
+
 function injectAnimatedArt(videoUrl: string): void {
   const thumbnail = document.querySelector("#thumbnail") as HTMLElement | null;
   if (!thumbnail) {
@@ -374,6 +385,7 @@ function injectAnimatedArt(videoUrl: string): void {
 
   thumbnail.style.isolation = "isolate";
   const video = createVideoElement(videoUrl);
+  currentArtVideo = video;
 
   // Video→Video crossfade: Nếu đang có dummy (video cũ),
   // chờ video mới canplay rồi fade-out dummy.
@@ -466,6 +478,7 @@ function holdCurrentVideoAsDummy(): void {
 }
 
 function removeAnimatedArt(): void {
+  currentArtVideo = null;
   const video = getVideoElement();
   if (!video) return;
 
@@ -534,9 +547,12 @@ function handlePlayerTime(event: Event): void {
     // KHÔNG gọi removeAnimatedArt() ở đây — sẽ lộ thumbnail bên dưới.
     holdCurrentVideoAsDummy();
     lastProcessedVideoId = null;
+    currentArtVideo = null;
   }
 
   currentPlayerData = { videoId, song, artist, duration };
+
+  if (!getVideoElement()) restoreAnimatedArt();
 
   tryFetchArtwork();
 }
